@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.0.1",
+    "date": "2026-09-10",
+    "changes": {
+      "Fixed": [
+        "Clarified the feature list's query-param entry: params are read from Bruno's params:query list when present, falling back to parsing the URL's own query string when a request has one but no explicit params:query block (a valid shape for hand-authored or third-party-generated .bru/OpenCollection files). No behavior change — the fallback already worked, the description just didn't mention it."
+      ]
+    }
+  },
+  {
     "version": "1.0.0",
     "date": "2026-09-02",
     "changes": {
