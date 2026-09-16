@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.0.2",
+    "date": "2026-09-16",
+    "changes": {
+      "Fixed": [
+        "req.setHeader()/req.getHeader() script translation now actually sets/reads the right header instead of silently doing nothing",
+        "Tables and request URLs with a missing value could corrupt the whole file — missing values now show as \"—\" instead of a literal empty cell",
+        "Environment and request values with a leftover Insomnia-style {{ _.VAR }} reference are now normalized to {{VAR}}"
+      ]
+    }
+  },
+  {
     "version": "1.0.1",
     "date": "2026-09-10",
     "changes": {

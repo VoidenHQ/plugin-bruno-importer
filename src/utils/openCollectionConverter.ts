@@ -35,6 +35,19 @@ export function sanitizeName(name: string): string {
     .replace(/-+$/, '');
 }
 
+// Bruno's own template syntax is already {{VAR}}, same as Voiden's — no
+// conversion needed for a genuine Bruno-authored collection. But a collection
+// migrated from Insomnia (or hand-edited) can carry over Insomnia's native
+// `{{ _.VAR }}` namespace syntax, which Voiden's {{VAR}} substitution doesn't
+// recognize — the reference silently never resolves. Strip a stray `_.`
+// prefix (and its surrounding whitespace) wherever a template reference
+// could appear. Duplicated from converter.ts, matching this file's existing
+// pattern of its own copy of every shared helper rather than importing one.
+function normalizeTemplateVars<T extends string | undefined>(text: T): T {
+  if (!text) return text;
+  return text.replace(/\{\{\s*_\.\s*([^}]+?)\s*\}\}/g, '{{$1}}') as T;
+}
+
 function convertColonPathParams(url: string): string {
   return url.replace(/:([a-zA-Z_][a-zA-Z0-9_]*)/g, '{$1}');
 }
@@ -56,7 +69,10 @@ function deriveQueryParamsFromUrl(url: string): [string, string][] {
   const query = url.slice(qIdx + 1);
   if (!query) return [];
   try {
-    return Array.from(new URLSearchParams(query).entries());
+    // "—" fallback, never "" — a flag-style query param (?verbose=) has no
+    // value, and the editor's ProseMirror engine rejects an empty text node
+    // outright, silently discarding the whole block it's in.
+    return Array.from(new URLSearchParams(query).entries()).map(([k, v]) => [k, v || '—'] as [string, string]);
   } catch {
     return [];
   }
@@ -210,7 +226,7 @@ async function buildMultipartTable(entries: OcMultipartFormEntry[], helpers: Ret
     );
     return { type: 'multipart-table', attrs: { uid: makeUid() }, content: [{ type: 'table', content: rows }] };
   }
-  return helpers.createMultipartTableNode(active.map((f) => [f.name, String(f.value ?? '')] as [string, string]));
+  return helpers.createMultipartTableNode(active.map((f) => [f.name, normalizeTemplateVars(String(f.value ?? '')) || '—'] as [string, string]));
 }
 
 function detectGraphqlOperationType(query: string): 'query' | 'mutation' | 'subscription' {
@@ -229,7 +245,11 @@ export const convertOcHttpRequestToVoidenSchema = async (item: OcHttpRequest): P
     const helpers = getVoidenApiHelpers();
     const blocks: any[] = [];
     const http = item.http;
-    const url = convertColonPathParams(stripQueryString(http.url ?? ''));
+    // "—" fallback, never "" — surl/url's content is a plain text value,
+    // and per the base skill's rule ("never write a table cell OR text
+    // value as a literal empty string"), an empty one is silently
+    // discarded by the editor the same way an empty table cell is.
+    const url = convertColonPathParams(stripQueryString(normalizeTemplateVars(http.url) || '—'));
 
     // 1. Request block
     blocks.push({
@@ -245,15 +265,18 @@ export const convertOcHttpRequestToVoidenSchema = async (item: OcHttpRequest): P
     if (authBlock) blocks.push(authBlock);
 
     // 3. Headers
+    // "—" fallback, never "" — a header/param can genuinely have no value
+    // set, and the editor's ProseMirror engine rejects an empty text node
+    // outright, silently discarding the whole block it's in.
     const activeHeaders = (http.headers ?? []).filter((h) => h.disabled !== true);
     if (activeHeaders.length > 0) {
-      blocks.push(helpers.createHeadersTableNode(activeHeaders.map((h) => [h.name, h.value] as [string, string])));
+      blocks.push(helpers.createHeadersTableNode(activeHeaders.map((h) => [h.name, normalizeTemplateVars(h.value) || '—'] as [string, string])));
     }
 
     // 4. Path parameters
     const pathParams = (http.params ?? []).filter((p) => p.type === 'path');
     if (pathParams.length > 0) {
-      blocks.push(helpers.createPathParamsTableNode(pathParams.map((p) => [p.name, p.value] as [string, string])));
+      blocks.push(helpers.createPathParamsTableNode(pathParams.map((p) => [p.name, normalizeTemplateVars(p.value) || '—'] as [string, string])));
     }
 
     // 5. Query parameters — prefer the item's own params list; fall back to
@@ -262,7 +285,7 @@ export const convertOcHttpRequestToVoidenSchema = async (item: OcHttpRequest): P
     // that can happen).
     const explicitQueryParams = (http.params ?? []).filter((p) => p.type === 'query' && p.disabled !== true);
     const queryParams: [string, string][] = explicitQueryParams.length > 0
-      ? explicitQueryParams.map((p) => [p.name, p.value] as [string, string])
+      ? explicitQueryParams.map((p) => [p.name, normalizeTemplateVars(p.value) || '—'] as [string, string])
       : deriveQueryParamsFromUrl(http.url ?? '');
     if (queryParams.length > 0) {
       blocks.push(helpers.createQueryTableNode(queryParams));
@@ -272,16 +295,16 @@ export const convertOcHttpRequestToVoidenSchema = async (item: OcHttpRequest): P
     const body = http.body;
     if (body) {
       if (body.type === 'json') {
-        blocks.push(helpers.createJsonBodyNode(body.data, 'json'));
+        blocks.push(helpers.createJsonBodyNode(normalizeTemplateVars(body.data), 'json'));
       } else if (body.type === 'xml') {
-        blocks.push(helpers.createXMLBodyNode(body.data, 'xml'));
+        blocks.push(helpers.createXMLBodyNode(normalizeTemplateVars(body.data), 'xml'));
       } else if (body.type === 'text' || body.type === 'sparql') {
         // No native SPARQL block — best-effort as plain text
-        blocks.push(helpers.createJsonBodyNode(body.data, 'text'));
+        blocks.push(helpers.createJsonBodyNode(normalizeTemplateVars(body.data), 'text'));
       } else if (body.type === 'form-urlencoded') {
         const active = body.data.filter((f) => f.disabled !== true);
         if (active.length > 0) {
-          blocks.push(helpers.createUrlTableNode(active.map((f) => [f.name, f.value] as [string, string])));
+          blocks.push(helpers.createUrlTableNode(active.map((f) => [f.name, normalizeTemplateVars(f.value) || '—'] as [string, string])));
         }
       } else if (body.type === 'multipart-form') {
         if (body.data.length > 0) blocks.push(await buildMultipartTable(body.data, helpers));
@@ -320,14 +343,15 @@ export const convertOcGraphQLRequestToVoidenSchema = async (item: OcGraphQLReque
     const helpers = getVoidenApiHelpers();
     const blocks: any[] = [];
     const gql = item.graphql;
-    const url = convertColonPathParams(stripQueryString(gql.url ?? ''));
+    // "—" fallback, never "" — same reasoning as the http url above.
+    const url = convertColonPathParams(stripQueryString(normalizeTemplateVars(gql.url) || '—'));
 
     const authBlock = buildAuthFromOc(gql.auth);
     if (authBlock) blocks.push(authBlock);
 
     const activeHeaders = (gql.headers ?? []).filter((h) => h.disabled !== true);
     if (activeHeaders.length > 0) {
-      blocks.push(helpers.createHeadersTableNode(activeHeaders.map((h) => [h.name, h.value] as [string, string])));
+      blocks.push(helpers.createHeadersTableNode(activeHeaders.map((h) => [h.name, normalizeTemplateVars(h.value) || '—'] as [string, string])));
     }
 
     if (gql.body?.query) {
@@ -384,7 +408,10 @@ export const convertOcGrpcRequestToVoidenSchema = async (item: OcGrpcRequest): P
   try {
     const helpers = getVoidenApiHelpers();
     const grpc = item.grpc;
-    const block = buildGrpcRequestBlock(grpc.url ?? '', grpc.protoFilePath, grpc.method, normalizeGrpcCallType(grpc.methodType));
+    // "—" fallback, never "" — surl's content is a plain text value; an
+    // empty one is silently discarded by the editor the same way an empty
+    // table cell is.
+    const block = buildGrpcRequestBlock(normalizeTemplateVars(grpc.url) || '—', grpc.protoFilePath, grpc.method, normalizeGrpcCallType(grpc.methodType));
     let content = helpers.convertBlocksToVoidFile(name, [block]);
     if (item.docs) content += `\n${item.docs}\n`;
     return content;
@@ -404,7 +431,8 @@ export const convertOcWebSocketRequestToVoidenSchema = async (item: OcWebSocketR
   const name = item.info?.name || 'Bruno Request';
   try {
     const helpers = getVoidenApiHelpers();
-    const block = buildWebSocketRequestBlock(item.websocket.url ?? '');
+    // "—" fallback, never "" — same reasoning as the grpc url above.
+    const block = buildWebSocketRequestBlock(normalizeTemplateVars(item.websocket.url) || '—');
     let content = helpers.convertBlocksToVoidFile(name, [block]);
     if (item.docs) content += `\n${item.docs}\n`;
     return content;

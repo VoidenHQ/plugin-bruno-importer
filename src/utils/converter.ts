@@ -52,10 +52,25 @@ function deriveQueryParamsFromUrl(url: string): [string, string][] {
   const query = url.slice(qIdx + 1);
   if (!query) return [];
   try {
-    return Array.from(new URLSearchParams(query).entries());
+    // "—" fallback, never "" — a flag-style query param (?verbose=) has no
+    // value, and the editor's ProseMirror engine rejects an empty text node
+    // outright, silently discarding the whole block it's in.
+    return Array.from(new URLSearchParams(query).entries()).map(([k, v]) => [k, v || '—'] as [string, string]);
   } catch {
     return [];
   }
+}
+
+// Bruno's own template syntax is already {{VAR}}, same as Voiden's — no
+// conversion needed for a genuine Bruno-authored collection. But a collection
+// migrated from Insomnia (or hand-edited) can carry over Insomnia's native
+// `{{ _.VAR }}` namespace syntax, which Voiden's {{VAR}} substitution doesn't
+// recognize — the reference silently never resolves. Strip a stray `_.`
+// prefix (and its surrounding whitespace) wherever a template reference
+// could appear: url, headers, query/path/multipart values, environment vars.
+export function normalizeTemplateVars<T extends string | undefined>(text: T): T {
+  if (!text) return text;
+  return text.replace(/\{\{\s*_\.\s*([^}]+?)\s*\}\}/g, '{{$1}}') as T;
 }
 
 /** Build a tableCell node. `content` is the cell's paragraph content. */
@@ -302,7 +317,7 @@ async function buildMultipartRow(field: BruMultipartField): Promise<any> {
     return { type: 'tableRow', attrs: { disabled: !field.enabled }, content: [keyCell, makeTextCell(src)] };
   }
 
-  return { type: 'tableRow', attrs: { disabled: !field.enabled }, content: [keyCell, makeTextCell(String(field.value ?? ''))] };
+  return { type: 'tableRow', attrs: { disabled: !field.enabled }, content: [keyCell, makeTextCell(normalizeTemplateVars(String(field.value ?? '')))] };
 }
 
 function detectGraphqlOperationType(query: string): 'query' | 'mutation' | 'subscription' {
@@ -327,14 +342,18 @@ export const convertBruRequestToVoidenSchema = async (data: BruJson): Promise<st
     // and doesn't carry over (metadata and a stored request message have no
     // Voiden target today).
     if (data.meta.type === 'grpc' && data.grpc) {
-      const url = data.grpc.url ?? '';
+      // "—" fallback, never "" — surl's content is a plain text value, and
+      // per the base skill's rule ("never write a table cell OR text value
+      // as a literal empty string"), an empty one is silently discarded by
+      // the editor the same way an empty table cell is.
+      const url = normalizeTemplateVars(data.grpc.url) || '—';
       const block = buildGrpcRequestBlock(url, data.grpc.protoPath, data.grpc.method, normalizeGrpcCallType(data.grpc.methodType));
       let content = helpers.convertBlocksToVoidFile(data.meta.name, [block]);
       if (data.docs) content += `\n${data.docs}\n`;
       return content;
     }
     if (data.meta.type === 'ws' && data.ws) {
-      const url = data.ws.url ?? '';
+      const url = normalizeTemplateVars(data.ws.url) || '—';
       const block = buildWebSocketRequestBlock(url);
       let content = helpers.convertBlocksToVoidFile(data.meta.name, [block]);
       if (data.docs) content += `\n${data.docs}\n`;
@@ -347,7 +366,8 @@ export const convertBruRequestToVoidenSchema = async (data: BruJson): Promise<st
     const bodyMode = http.body;
     const body = data.body ?? {};
     const isGraphQL = bodyMode === 'graphql' && !!body.graphql?.query;
-    const url = convertColonPathParams(stripQueryString(http.url ?? ''));
+    // "—" fallback, never "" — same reasoning as the grpc/ws urls above.
+    const url = convertColonPathParams(stripQueryString(normalizeTemplateVars(http.url) || '—'));
 
     // 1. Request block (method + url) — skipped for GraphQL, same as postman-import
     if (!isGraphQL) {
@@ -365,9 +385,12 @@ export const convertBruRequestToVoidenSchema = async (data: BruJson): Promise<st
     if (authBlock) blocks.push(authBlock);
 
     // 3. Headers
+    // "—" fallback, never "" — a Bruno header/param can genuinely have no
+    // value set, and the editor's ProseMirror engine rejects an empty text
+    // node outright, silently discarding the whole block it's in.
     const activeHeaders = (data.headers ?? []).filter((h) => h.enabled !== false);
     if (activeHeaders.length > 0) {
-      blocks.push(helpers.createHeadersTableNode(activeHeaders.map((h) => [h.name, h.value] as [string, string])));
+      blocks.push(helpers.createHeadersTableNode(activeHeaders.map((h) => [h.name, normalizeTemplateVars(h.value) || '—'] as [string, string])));
     }
 
     // 4. Path parameters — Bruno's params:path already gives the definitive
@@ -375,7 +398,7 @@ export const convertBruRequestToVoidenSchema = async (data: BruJson): Promise<st
     // segments in the URL.
     const pathParams = (data.params ?? []).filter((p) => p.type === 'path');
     if (pathParams.length > 0) {
-      blocks.push(helpers.createPathParamsTableNode(pathParams.map((p) => [p.name, p.value] as [string, string])));
+      blocks.push(helpers.createPathParamsTableNode(pathParams.map((p) => [p.name, normalizeTemplateVars(p.value) || '—'] as [string, string])));
     }
 
     // 5. Query parameters — prefer the explicit params:query list; fall back to
@@ -383,7 +406,7 @@ export const convertBruRequestToVoidenSchema = async (data: BruJson): Promise<st
     // (see deriveQueryParamsFromUrl's doc comment for why that happens).
     const explicitQueryParams = (data.params ?? []).filter((p) => p.type === 'query' && p.enabled !== false);
     const queryParams: [string, string][] = explicitQueryParams.length > 0
-      ? explicitQueryParams.map((p) => [p.name, p.value] as [string, string])
+      ? explicitQueryParams.map((p) => [p.name, normalizeTemplateVars(p.value) || '—'] as [string, string])
       : deriveQueryParamsFromUrl(http.url ?? '');
     if (queryParams.length > 0) {
       blocks.push(helpers.createQueryTableNode(queryParams));
@@ -391,18 +414,18 @@ export const convertBruRequestToVoidenSchema = async (data: BruJson): Promise<st
 
     // 6. Body
     if (bodyMode === 'json' && body.json) {
-      blocks.push(helpers.createJsonBodyNode(body.json, 'json'));
+      blocks.push(helpers.createJsonBodyNode(normalizeTemplateVars(body.json), 'json'));
     } else if (bodyMode === 'xml' && body.xml) {
-      blocks.push(helpers.createXMLBodyNode(body.xml, 'xml'));
+      blocks.push(helpers.createXMLBodyNode(normalizeTemplateVars(body.xml), 'xml'));
     } else if (bodyMode === 'text' && body.text) {
-      blocks.push(helpers.createJsonBodyNode(body.text, 'text'));
+      blocks.push(helpers.createJsonBodyNode(normalizeTemplateVars(body.text), 'text'));
     } else if (bodyMode === 'sparql' && body.sparql) {
       // No native SPARQL block in Voiden — best-effort as plain text (see skill.md caveats)
-      blocks.push(helpers.createJsonBodyNode(body.sparql, 'text'));
+      blocks.push(helpers.createJsonBodyNode(normalizeTemplateVars(body.sparql), 'text'));
     } else if (bodyMode === 'formUrlEncoded' && body.formUrlEncoded && body.formUrlEncoded.length > 0) {
       const active = body.formUrlEncoded.filter((f) => f.enabled !== false);
       if (active.length > 0) {
-        blocks.push(helpers.createUrlTableNode(active.map((f) => [f.name, f.value] as [string, string])));
+        blocks.push(helpers.createUrlTableNode(active.map((f) => [f.name, normalizeTemplateVars(f.value) || '—'] as [string, string])));
       }
     } else if (bodyMode === 'multipartForm' && body.multipartForm && body.multipartForm.length > 0) {
       const active = body.multipartForm.filter((f) => f.enabled !== false);
@@ -411,7 +434,7 @@ export const convertBruRequestToVoidenSchema = async (data: BruJson): Promise<st
           const rows = await Promise.all(active.map(buildMultipartRow));
           blocks.push({ type: 'multipart-table', attrs: { uid: makeUid() }, content: [{ type: 'table', content: rows }] });
         } else {
-          blocks.push(helpers.createMultipartTableNode(active.map((f) => [f.name, String(f.value ?? '')] as [string, string])));
+          blocks.push(helpers.createMultipartTableNode(active.map((f) => [f.name, normalizeTemplateVars(String(f.value ?? '')) || '—'] as [string, string])));
         }
       }
     } else if (bodyMode === 'file' && body.file && body.file.length > 0) {
@@ -563,7 +586,9 @@ export const importBruEnvironment = async (
 
   const variables = parseBruEnvironment(content)
     .filter((v) => v.enabled !== false)
-    .map((v) => ({ key: v.name, value: v.value ?? '' }));
+    // A variable's own value can reference another variable — normalize a
+    // stray Insomnia-style `_.` prefix there too.
+    .map((v) => ({ key: v.name, value: normalizeTemplateVars(v.value) ?? '' }));
 
   if (variables.length > 0) {
     await (window as any).electron?.env?.extendEnvs(`${envName} environment`, variables, envName);

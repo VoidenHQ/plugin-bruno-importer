@@ -56,6 +56,93 @@ function escapeForAlternation(keys: string[]): string {
   return keys.map((k) => k.replace(/\./g, '\\.')).join('|');
 }
 
+/**
+ * `req.setHeader(name, value)` takes two positional args, but
+ * `voiden.request.headers.push()` takes one `{ key, value }` object (see
+ * vdApi.ts: request headers are exposed as an array of `{key,value}` pairs
+ * specifically so scripts can push onto it — an array has no positional
+ * two-arg push). A plain prefix swap (`req.setHeader(` → `...push(`) left
+ * the two arguments positional, e.g. `.push("X-Request-Time",
+ * String(Date.now()))` — calling push with a bare string and a bare value
+ * instead of one object, which does nothing useful.
+ *
+ * Manually scans for each call's matching closing paren (depth- and
+ * string-aware, so a value expression that itself contains parens — e.g.
+ * `String(Date.now())`, or nested object/array literals — doesn't get cut
+ * off early) and splits the args on the top-level comma, so both arguments
+ * survive and land in the shape voiden.* actually expects. Not a general
+ * JS parser — same deliberately-narrow philosophy as the rest of this
+ * module — just enough to get this one two-argument call right.
+ */
+function translateSetHeaderCalls(text: string): string {
+  const marker = 'req.setHeader(';
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    const idx = text.indexOf(marker, i);
+    if (idx === -1) {
+      out += text.slice(i);
+      break;
+    }
+    out += text.slice(i, idx);
+    const argsStart = idx + marker.length;
+    let depth = 1;
+    let j = argsStart;
+    let inString: string | null = null;
+    for (; j < text.length; j++) {
+      const ch = text[j];
+      if (inString) {
+        if (ch === '\\') { j++; continue; }
+        if (ch === inString) inString = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === '`') { inString = ch; continue; }
+      if (ch === '(') depth++;
+      else if (ch === ')') {
+        depth--;
+        if (depth === 0) break;
+      }
+    }
+    if (j >= text.length) {
+      // Unbalanced parens — bail and leave the rest untouched rather than
+      // risk emitting something broken.
+      out += text.slice(idx);
+      break;
+    }
+    const argsText = text.slice(argsStart, j);
+    let commaIdx = -1;
+    let bracketDepth = 0;
+    let innerString: string | null = null;
+    for (let k = 0; k < argsText.length; k++) {
+      const ch = argsText[k];
+      if (innerString) {
+        if (ch === '\\') { k++; continue; }
+        if (ch === innerString) innerString = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === '`') { innerString = ch; continue; }
+      if (ch === '(' || ch === '[' || ch === '{') bracketDepth++;
+      else if (ch === ')' || ch === ']' || ch === '}') bracketDepth--;
+      else if (ch === ',' && bracketDepth === 0) {
+        commaIdx = k;
+        break;
+      }
+    }
+    if (commaIdx === -1) {
+      // No top-level comma found — not the two-arg call we expect; leave it
+      // untouched so it falls through to the unrecognized-construct path
+      // instead of emitting a guess.
+      out += text.slice(idx, j + 1);
+    } else {
+      const name = argsText.slice(0, commaIdx).trim();
+      const value = argsText.slice(commaIdx + 1).trim();
+      out += `voiden.request.headers.push({ key: ${name}, value: ${value} })`;
+    }
+    i = j + 1;
+  }
+  return out;
+}
+
 const MATCHER_ALTERNATION = escapeForAlternation(Object.keys(CHAI_MATCHER_MAP));
 
 /**
@@ -84,8 +171,11 @@ function substituteKnownCalls(text: string): string {
   out = out.replace(/req\.setMethod\((.+?)\)/g, 'voiden.request.method = $1');
   out = out.replace(/req\.getBody\(\)/g, 'voiden.request.body');
   out = out.replace(/req\.setBody\((.+?)\)/g, 'voiden.request.body = $1');
-  out = out.replace(/req\.setHeader\(/g, 'voiden.request.headers.push('); // {name,value} pairs differ; see skill.md caveat
-  out = out.replace(/req\.getHeader\((.+?)\)/g, 'voiden.request.headers[$1]');
+  out = translateSetHeaderCalls(out);
+  // voiden.request.headers is an array of {key,value} pairs (see vdApi.ts),
+  // not a map — indexing it by name (the previous `headers[$1]` approach)
+  // would silently return undefined. .find() actually looks the header up.
+  out = out.replace(/req\.getHeader\((.+?)\)/g, 'voiden.request.headers.find(h => h.key === $1)?.value');
   // res.* (post-response) — both property and method forms are real per Bruno's docs
   out = out.replace(/res\.getStatus\(\)/g, 'voiden.response.status');
   out = out.replace(/res\.status\b/g, 'voiden.response.status');
