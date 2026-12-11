@@ -183,7 +183,7 @@ This is the complete API — not a subset — so you have full context for what 
 | `voiden.assert(actual, operator, expected, message?)` | — | — | Records one structured assertion — see the full operator table below |
 | `voiden.cancel()` | — | — | Cancels the pending request — pre_script only |
 
-There is no `voiden.request.cookies`, no outbound-fetch primitive (`bru.sendRequest`/`bru.runRequest`'s equivalent doesn't exist), no runner-flow-control object, and no `unset`/`remove`/`clear` operations on variables or headers — only get/set and push. Keep this in mind when deciding whether a `bru.*`/`req.*`/`res.*` call has a real target: if it isn't in the table above, it doesn't exist in `voiden.*`, full stop.
+There is no `voiden.request.cookies`, no outbound-fetch primitive (`bru.sendRequest`/`bru.runRequest`'s equivalent doesn't exist), no runner-flow-control object. Variables support get/set/unset/clear and request headers support push/remove. Keep this in mind when deciding whether a `bru.*`/`req.*`/`res.*` call has a real target: if it isn't in the table above, it doesn't exist in `voiden.*`, full stop.
 
 #### voiden.assert — every operator, and which Chai matcher(s) reach it
 
@@ -208,8 +208,13 @@ Two matchers have no single operator and expand into **two** `voiden.assert` cal
 | Bruno | Voiden | Notes |
 |---|---|---|
 | `bru.setVar`/`getVar` | `voiden.variables.set`/`get` | |
+| `bru.deleteVar(key)` | `voiden.variables.unset(key)` | |
+| `bru.deleteAllVars()` | `voiden.variables.clear()` | Clears all runtime variables. Environment files are not touched. |
+| `bru.deleteEnvVar(key)` | `voiden.variables.unset(key)` | Same approximation as `bru.setEnvVar` (onto the runtime-variable store). `bru.deleteAllEnvVars()` is **not** translated — `clear()` would remove every runtime variable, not just env ones — so a script using it stays commented out. |
 | `bru.getEnvVar` | `voiden.env.get` | `bru.setEnvVar` has no clean target (`voiden.env` is read-only) — approximated onto `voiden.variables.set` rather than left unrecognized, since dropping the whole script over one setter is a worse outcome than a labeled approximation. |
 | `req.getUrl()`/`setUrl(v)`, `.getMethod()`/`setMethod(v)`, `.getBody()`/`setBody(v)` (pre-request) | `voiden.request.url`/`= v`, `.method`/`= v`, `.body`/`= v` | Method-based per Bruno's own JS reference. |
+| `req.deleteHeader(n)` | `voiden.request.headers.remove(n)` | Removes every header with that name, case-insensitive. |
+| `req.deleteHeaders(["A", "B"])` (literal array) | `["A", "B"].forEach((name) => voiden.request.headers.remove(name))` | One `remove` per name. A non-literal argument (a variable) is not translated. |
 | `req.getHeader(n)`/`setHeader(n,v)` | `voiden.request.headers[n]` / `.push(...)` | The `push` target takes a `{key,value}` object, not Bruno's `(name, value)` pair — this is an approximate shape match, not identical calling convention. |
 | `res.status`/`.getStatus()`, `.body`/`.getBody()`, `.getHeader(n)`, `.responseTime`/`.getResponseTime()` | `voiden.response.status`, `.body`, `.headers[n]`, `.time` | Both property and method forms are real Bruno syntax; both translate. |
 | `console.log(...)` | `voiden.log(...)` | |

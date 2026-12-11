@@ -158,12 +158,18 @@ function substituteKnownCalls(text: string): string {
   let out = text;
   out = out.replace(/bru\.setVar\(/g, 'voiden.variables.set(');
   out = out.replace(/bru\.getVar\(/g, 'voiden.variables.get(');
+  out = out.replace(/bru\.deleteVar\(/g, 'voiden.variables.unset(');
+  out = out.replace(/bru\.deleteAllVars\(\s*\)/g, 'voiden.variables.clear()');
   // getEnvVar has a clean read target; setEnvVar doesn't (voiden.env is
   // read-only) — approximated onto the runtime-variable store instead of
   // left unrecognized, since dropping the whole script over one setter
   // would be a worse outcome than a labeled approximation.
   out = out.replace(/bru\.getEnvVar\(/g, 'voiden.env.get(');
   out = out.replace(/bru\.setEnvVar\(/g, 'voiden.variables.set(');
+  // Same approximation for deleting a single env var. bru.deleteAllEnvVars()
+  // is deliberately NOT mapped: voiden.variables.clear() would wipe every
+  // runtime variable, which is broader than "all env vars".
+  out = out.replace(/bru\.deleteEnvVar\(/g, 'voiden.variables.unset(');
   // req.* (pre-request only) — method-based per Bruno's own JS reference
   out = out.replace(/req\.getUrl\(\)/g, 'voiden.request.url');
   out = out.replace(/req\.setUrl\((.+?)\)/g, 'voiden.request.url = $1');
@@ -172,6 +178,10 @@ function substituteKnownCalls(text: string): string {
   out = out.replace(/req\.getBody\(\)/g, 'voiden.request.body');
   out = out.replace(/req\.setBody\((.+?)\)/g, 'voiden.request.body = $1');
   out = translateSetHeaderCalls(out);
+  out = out.replace(/req\.deleteHeader\(/g, 'voiden.request.headers.remove(');
+  // req.deleteHeaders(["A", "B"]) removes several headers by name. Only a literal
+  // array is translated (one remove per name); anything else stays unrecognised.
+  out = out.replace(/req\.deleteHeaders\(\s*(\[[^\]]*\])\s*\)/g, '$1.forEach((name) => voiden.request.headers.remove(name))');
   // voiden.request.headers is an array of {key,value} pairs (see vdApi.ts),
   // not a map — indexing it by name (the previous `headers[$1]` approach)
   // would silently return undefined. .find() actually looks the header up.
