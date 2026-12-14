@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.0.3",
+    "date": "2026-12-14",
+    "changes": {
+      "Added": [
+        "bru.deleteVar(), deleteEnvVar(), deleteAllVars() and deleteAllEnvVars() are converted",
+        "req.deleteHeader() and req.deleteHeaders() are converted to voiden.request.headers.remove()"
+      ]
+    }
+  },
+  {
     "version": "1.0.2",
     "date": "2026-09-16",
     "changes": {
